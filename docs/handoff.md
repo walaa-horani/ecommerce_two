@@ -1,6 +1,11 @@
 # Handoff: initial store + event-driven checkout
 
-Branch: `feat/initial-store-pipeline` (from `master`, **uncommitted**, no git remote yet). Read `CLAUDE.md` first.
+Branch: `feat/initial-store-pipeline` (latest `b347607`), pushed to `origin` (github.com/walaa-horani/ecommerce_two). Read `CLAUDE.md` first.
+
+**Repo state at end of session (2026-12-12), resolve before the next feature:**
+- `master` exists only locally (`a1b11e8`, the scaffold commit). GitHub has no `master`, and the GitHub default branch is currently `feat/initial-store-pipeline`.
+- `.env.example` restored and committed (`b347607`).
+- No PR yet, so CI has never run (the Redis e2e test is untested). Branch protection is not set.
 
 ## Done
 - **Storefront** (`src/app/(store)`), styled with tokens from `public/prototype.png` (`src/app/globals.css` `@theme`). Pages: home `/`, `/catalogue` (search, sort, pagination), `/products/[slug]`, `/cart`, `/orders`, `/orders/[token]` (live status timeline). Product photos are SVG jar placeholders (`_components/ProductJar.tsx`).
@@ -25,13 +30,14 @@ Branch: `feat/initial-store-pipeline` (from `master`, **uncommitted**, no git re
 - **Growth:** `outbox`, `deliveries` and `processed_events` grow unbounded. No DLQ replay tool.
 - **Boundaries:** one Prisma client can reach every schema. Table ownership is enforced by convention plus import rules, not DB roles.
 - **Build:** `next build` needs a reachable DB (catalog uses `'use cache'` prerender). `prisma/seed.ts` writes catalog and inventory tables directly (tooling).
-- **Repo:** no CD, no GitHub remote, branch protection not set.
+- **Repo:** no CD. `master` not on GitHub yet. Branch protection not set.
 
 ## Decisions
 - New `catalog` module (CLAUDE.md updated). The checkout route composes `catalog.priceItems` → `orders.placeOrder` through public APIs only.
 - Inbox per module (`processed_events`, PK `(eventId, consumer)`). The claim runs in the same tx as the effect and the outbox write.
 - Stock uses `updateMany WHERE available >= qty` plus CHECK constraints in the migration. Payment uses a guarded PENDING→PROCESSING, the provider call, then claim + final status + event.
 - Invalid transitions throw `PermanentEventError`: dead-lettered immediately, not retried.
+- Env is validated per scope (`src/shared/env.ts`): checkout needs only `SESSION_SECRET`; `ADMIN_PASSWORD_HASH` (a scrypt hash, never the plain password) is read only by admin login.
 - `effect` overridden to 3.22.6 in `pnpm-workspace.yaml` (high CVE via `@prisma/config`). Node pinned to 24 via `devEngines.runtime`.
 - Do not break: the outbox stays in the same tx; consumers stay idempotent; no cross-module imports (lint enforces); new event versions get a new catalog entry.
 
@@ -42,6 +48,11 @@ Branch: `feat/initial-store-pipeline` (from `master`, **uncommitted**, no git re
 - Check: `pnpm typecheck`, `pnpm lint`, `pnpm test` (DB tests skip without `DATABASE_URL`; Redis e2e needs `RUN_REDIS_TESTS=1`).
 
 ## Next steps
-1. Add a GitHub remote, push this branch, open a PR to `master`, enable branch protection, and get the first CI run green.
+1. Finish the repo setup:
+   - Push the feature branch if `b347607` is not on `origin` yet.
+   - `git push origin master`, then `gh repo edit --default-branch master`.
+   - `gh pr create --base master --head feat/initial-store-pipeline`.
+   - Get CI green, merge, then enable branch protection on `master` (PR required, `ci` check required, up to date, no force push, include admins).
+   - Start the next feature on a new branch from the updated `master`.
 2. Real payment provider adapter (e.g. Stripe) behind `PaymentProvider`, with webhooks and a persisted idempotency key.
 3. Operability: outbox / inbox / PII retention jobs, DLQ replay from `/admin/events`, and checkout rate limiting. Then CD (`cd.yml`: migrate → web → workers).

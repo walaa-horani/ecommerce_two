@@ -71,10 +71,23 @@ describe.skipIf(!enabled)("relay + BullMQ pipeline", () => {
       cart: await priceItems([{ sku: "E2E-1", quantity: 1 }]),
     });
     await waitFor(async () => (await db().order.findFirst({ where: { status: "CONFIRMED" } })) ?? null);
-    await waitFor(async () => (await db().eventDelivery.count({ where: { status: { not: "PROCESSED" } } })) === 0);
-    const events = await db().outboxEvent.findMany({ where: { correlationId } });
-    expect(events.every((e) => e.publishedAt !== null)).toBe(true);
-    expect(events).toHaveLength(7);
+    // The order row and the OrderConfirmed outbox row commit together, but the relay
+    // publishes a moment later, and delivery rows only exist once published. So wait
+    // for the whole chain: 7 events published, 8 deliveries (OrderPlaced fans out to
+    // inventory + notifications) all processed.
+    const chain = { correlationId };
+    await waitFor(async () => {
+      const [published, processed] = await Promise.all([
+        db().outboxEvent.count({ where: { ...chain, publishedAt: { not: null } } }),
+        db().eventDelivery.count({ where: { status: "PROCESSED", event: chain } }),
+      ]);
+      return published === 7 && processed === 8;
+    });
+    const events = await db().outboxEvent.findMany({ where: chain, orderBy: { seq: "asc" } });
+    expect(events.map((e) => e.type)).toEqual([
+      "OrderPlaced", "StockReserved", "PaymentRequested", "PaymentCaptured", "OrderPaid", "StockCommitted", "OrderConfirmed",
+    ]);
+    expect(await db().eventDelivery.count({ where: { event: chain, status: { not: "PROCESSED" } } })).toBe(0);
   });
 
   it("dead-letters an event whose transition is invalid, without retrying it", async () => {
