@@ -67,7 +67,8 @@ export function startConsumer(consumer: ConsumerName, handler: EventHandler, con
           await dlq.add(
             "dead",
             { consumer, jobId: job.id, eventId, type: data.type, correlationId, error: message, failedAt: new Date().toISOString() },
-            { jobId: `dlq__${job.id}`, removeOnComplete: false, removeOnFail: false },
+            // job.id is the event id in every consumer queue, so qualify it by consumer.
+            { jobId: `dlq__${consumer}__${job.id}`, removeOnComplete: false, removeOnFail: false },
           );
           if (eventId) await markDelivery(eventId, consumer, "DEAD", job.attemptsMade, message);
           logger.error("event.dead_lettered", { type: data.type, attempts: job.attemptsMade, error: message });

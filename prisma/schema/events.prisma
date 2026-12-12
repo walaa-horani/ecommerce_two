@@ -1,7 +1,18 @@
 // Owned by src/shared/events: transactional outbox + delivery tracking.
+
+/// PENDING: must be published. PUBLISHED: the broker acknowledged it.
+/// FAILED: publishing failed OUTBOX_MAX_ATTEMPTS times; kept until requeued.
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+  FAILED
+
+  @@schema("events")
+}
+
 model OutboxEvent {
-  id            String    @id
-  seq           BigInt    @unique @default(autoincrement())
+  id            String       @id
+  seq           BigInt       @unique @default(autoincrement())
   type          String
   version       Int
   aggregateId   String
@@ -9,13 +20,26 @@ model OutboxEvent {
   causationId   String?
   occurredAt    DateTime
   payload       Json
+  createdAt     DateTime     @default(now())
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+  lastError     String?
+  lastAttemptAt DateTime?
+  nextAttemptAt DateTime     @default(now())
+  /// Lease: the relay instance that claimed the row, until claimedUntil. An expired lease is reclaimable.
+  claimedBy     String?
+  claimedUntil  DateTime?
   publishedAt   DateTime?
+  /// Deprecated: replaced by lastError. Kept for an expand-only migration; drop in a later contract step.
   publishError  String?
   deliveries    EventDelivery[]
 
   @@index([publishedAt, seq])
   @@index([correlationId])
   @@index([aggregateId])
+  @@index([seq], map: "outbox_pending_seq_idx", where: raw("status = 'PENDING'"))
+  @@index([seq], map: "outbox_failed_seq_idx", where: raw("status = 'FAILED'"))
+  @@index([aggregateId, seq], map: "outbox_open_aggregate_seq_idx", where: raw("status IN ('PENDING', 'FAILED')"))
   @@map("outbox")
   @@schema("events")
 }

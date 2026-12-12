@@ -8,8 +8,13 @@ import type { DomainEvent } from "./contracts";
  */
 export async function writeOutbox(tx: Tx, events: readonly DomainEvent[]): Promise<void> {
   if (events.length === 0) return;
+  // Set explicitly (UTC from the app) instead of relying on the column default,
+  // which depends on the session time zone for `timestamp without time zone`.
+  const now = new Date();
   await tx.outboxEvent.createMany({
     data: events.map((e) => ({
+      createdAt: now,
+      nextAttemptAt: now,
       id: e.id,
       type: e.type,
       version: e.version,

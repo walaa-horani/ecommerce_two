@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { sealData } from "iron-session";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { GET as outboxMetrics } from "@/app/api/admin/events/metrics/route";
 import { GET as adminEvents } from "@/app/api/admin/events/route";
 import { GET as orderStatus } from "@/app/api/orders/[token]/route";
 import { priceItems } from "@/modules/catalog";
 import { getOrderForOwner, placeOrder } from "@/modules/orders";
 import { ADMIN_COOKIE, GUEST_COOKIE, isAdminCookie, sealAdmin, sealGuest } from "@/shared/auth/tokens";
-import { disconnectDb } from "@/shared/db/prisma";
+import { db, disconnectDb } from "@/shared/db/prisma";
 import { hasDb, resetDb, seedProduct } from "./helpers/db";
 
 function request(url: string, cookies: Record<string, string> = {}): NextRequest {
@@ -31,6 +32,30 @@ describe("admin access", () => {
     expect((await adminEvents(request("/api/admin/events"))).status).toBe(401);
     expect((await adminEvents(request("/api/admin/events", { [ADMIN_COOKIE]: "forged" }))).status).toBe(401);
     expect((await adminEvents(request("/api/admin/events", { [GUEST_COOKIE]: await sealGuest("g".repeat(43)) }))).status).toBe(401);
+  });
+
+  it("GET /api/admin/events/metrics returns 401 for non-admins", async () => {
+    const url = "/api/admin/events/metrics";
+    expect((await outboxMetrics(request(url))).status).toBe(401);
+    expect((await outboxMetrics(request(url, { [ADMIN_COOKIE]: "forged" }))).status).toBe(401);
+    expect((await outboxMetrics(request(url, { [GUEST_COOKIE]: await sealGuest("g".repeat(43)) }))).status).toBe(401);
+  });
+
+  it.skipIf(!hasDb)("admin outbox metrics carry counts and errors, never payloads or PII", async () => {
+    await resetDb();
+    await seedProduct({ sku: "MET-1", priceMinor: 500, stock: 5 });
+    await placeOrder({ sessionId: "m".repeat(43), idempotencyKey: randomUUID(), correlationId: randomUUID(), email: "metrics.person@example.com", cart: await priceItems([{ sku: "MET-1", quantity: 1 }]) });
+    // A FAILED row whose error text mentions an email: it must come back masked.
+    await db().outboxEvent.updateMany({ data: { status: "FAILED", attempts: 10, lastError: "boom for metrics.person@example.com" } });
+    const res = await outboxMetrics(request("/api/admin/events/metrics", { [ADMIN_COOKIE]: await sealAdmin() }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toContain("no-store");
+    const text = await res.text();
+    const body = JSON.parse(text) as { failed: number; latestFailed: unknown[] };
+    expect(body.failed).toBe(1);
+    expect(body.latestFailed).toHaveLength(1);
+    expect(text).not.toContain("metrics.person@example.com");
+    expect(text).not.toContain("payload");
   });
 
   it.skipIf(!hasDb)("admins get metadata only, never payloads or PII", async () => {

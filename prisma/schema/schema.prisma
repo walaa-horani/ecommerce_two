@@ -1,10 +1,11 @@
 // Generator + datasource only. Models live in one file per module.
 // Each module owns its own PostgreSQL schema; no relations cross modules.
 generator client {
-  provider     = "prisma-client"
-  output       = "../../src/generated/prisma"
-  runtime      = "nodejs"
-  moduleFormat = "esm"
+  provider        = "prisma-client"
+  output          = "../../src/generated/prisma"
+  runtime         = "nodejs"
+  moduleFormat    = "esm"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
