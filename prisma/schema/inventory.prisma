@@ -1,0 +1,40 @@
+model StockLevel {
+  sku       String   @id
+  available Int
+  reserved  Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@schema("inventory")
+}
+
+enum ReservationStatus {
+  RESERVED
+  COMMITTED
+  RELEASED
+
+  @@schema("inventory")
+}
+
+model Reservation {
+  id        String            @id @default(cuid())
+  orderId   String
+  sku       String
+  quantity  Int
+  status    ReservationStatus @default(RESERVED)
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+
+  @@unique([orderId, sku])
+  @@index([orderId])
+  @@schema("inventory")
+}
+
+model InventoryProcessedEvent {
+  eventId     String
+  consumer    String
+  processedAt DateTime @default(now())
+
+  @@id([eventId, consumer])
+  @@map("processed_events")
+  @@schema("inventory")
+}

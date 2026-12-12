@@ -1,0 +1,69 @@
+enum OrderStatus {
+  PENDING
+  STOCK_RESERVED
+  PAID
+  CONFIRMED
+  FAILED
+  CANCELLED
+
+  @@schema("orders")
+}
+
+model Order {
+  id             String      @id @default(cuid())
+  trackingToken  String      @unique
+  sessionId      String
+  idempotencyKey String
+  requestHash    String
+  correlationId  String
+  status         OrderStatus @default(PENDING)
+  statusReason   String?
+  currency       String
+  subtotalMinor  Int
+  totalMinor     Int
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+  lines          OrderLine[]
+  history        OrderStatusChange[]
+
+  @@unique([sessionId, idempotencyKey])
+  @@index([sessionId, createdAt])
+  @@schema("orders")
+}
+
+model OrderLine {
+  id             String @id @default(cuid())
+  orderId        String
+  order          Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  sku            String
+  name           String
+  quantity       Int
+  unitPriceMinor Int
+  lineTotalMinor Int
+
+  @@index([orderId])
+  @@schema("orders")
+}
+
+model OrderStatusChange {
+  id         String      @id @default(cuid())
+  orderId    String
+  order      Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  fromStatus OrderStatus?
+  toStatus   OrderStatus
+  eventId    String?
+  createdAt  DateTime    @default(now())
+
+  @@index([orderId, createdAt])
+  @@schema("orders")
+}
+
+model OrdersProcessedEvent {
+  eventId     String
+  consumer    String
+  processedAt DateTime @default(now())
+
+  @@id([eventId, consumer])
+  @@map("processed_events")
+  @@schema("orders")
+}
