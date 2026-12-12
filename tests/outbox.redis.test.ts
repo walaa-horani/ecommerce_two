@@ -95,9 +95,11 @@ describe.skipIf(!enabled)("outbox relay on a real broker", () => {
     expect(r).toMatchObject({ claimed: 1, published: 1 });
     expect(await db().outboxEvent.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: "PUBLISHED", claimedBy: null });
 
-    // Broker: one job per consumer queue, not two.
+    // Broker: one job per consumer queue, not two. ("waiting" is an alias of
+    // "wait" in BullMQ and would count the same list twice, so it is not listed.)
     const inventory = queues.get("inventory")!;
-    expect(await inventory.getJobCountByTypes("waiting", "wait", "active", "completed", "failed", "delayed")).toBe(1);
+    expect(await inventory.getJobCountByTypes("wait", "active", "completed", "failed", "delayed", "prioritized")).toBe(1);
+    expect((await inventory.getJob(row.id))?.id).toBe(row.id);
 
     // Consumer: even if a duplicate is delivered (e.g. after the dedupe window), the effect happens once.
     const envelope = toEnvelope(claimed!);
