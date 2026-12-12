@@ -1,11 +1,13 @@
 # Handoff: transactional outbox relay hardening
 
-Branch: `feat/outbox-relay`, from `master` at `54ff251` (PR #1 merged). **Not committed yet.** Read `CLAUDE.md` first.
+**Merged** into `master` via PR #2 (`9f5816a`, 2026-12-12). Read `CLAUDE.md` first. Start the next feature on a new branch from `master`.
 
 ## State at end of session (2026-12-12)
-- `pnpm typecheck` and `pnpm lint` (including boundaries) pass.
-- **No test has run yet.** Local Postgres was not available. `.env` points at Neon and Upstash, and the tests TRUNCATE tables, so they must never run against it. Starting a portable Postgres 17 in the scratchpad was blocked by permissions. Redis tests are CI-only: there is no local Redis without Docker or Memurai.
-- The migration `20261212000000_outbox_relay_status` has not been applied anywhere. Its SQL equals `prisma migrate diff` (old schema → new schema) plus a backfill.
+- CI green on PR #2: typecheck, lint (boundaries), audit, `prisma migrate deploy` on a fresh Postgres 17, **42/42 tests** including both Redis suites (`outbox.redis`, `pipeline.redis`), and build.
+- **Local test runs:** `.env` points at Neon and Upstash, and the tests TRUNCATE tables, so **never** run `pnpm test` with `.env` loaded. Vitest loads only `.env.test`, so plain `pnpm test` runs only the non-DB tests. There is no local Postgres or Redis (no Docker, by rule). DB and Redis tests run in CI.
+- Migration `20261212000000_outbox_relay_status` has been applied by CI. The user ran manual app tests against Neon, so it is probably applied there too; confirm with `pnpm prisma migrate status`.
+- **Admin login gotcha:** `.env` must hold the `scrypt:<salt>:<hash>` line that `pnpm admin:hash '<pw>'` prints, not the plain password. Use single quotes in PowerShell, which expands `$` inside double quotes. Redis key `rl:admin-login:<ip>` holds the login rate-limit counter (5 per 15 min).
+- **Branch protection on `master`** is still not set: PR required, `ci` check required, up to date, no force push, include admins.
 
 ## Done
 - **Premise check:** the brief said checkout publishes straight to the broker. It does not. Every state change already wrote its events with `writeOutbox(tx, …)` inside the same `$transaction` (orders, inventory, payments; notifications publishes nothing). Checkout never touches Redis. That is unchanged and is now covered by an atomicity test.
@@ -26,7 +28,7 @@ Branch: `feat/outbox-relay`, from `master` at `54ff251` (PR #1 merged). **Not co
 - **DLQ job id** is now `dlq__<consumer>__<eventId>` (job ids would otherwise collide across consumers).
 - **Env:** `relayEnv()` reads `OUTBOX_MAX_ATTEMPTS` (10), `OUTBOX_BATCH_SIZE` (25) and `OUTBOX_RETENTION_DAYS` (7). `.env.example` is updated.
 
-## Tests written (not yet run)
+## Tests (all green in CI)
 - `tests/outbox.test.ts` (Postgres):
   - **Atomicity:** a temporary trigger rejects the OrderPlaced insert, leaving no order, lines or outbox row; a normal commit writes both.
   - **Concurrency:** concurrent claims are disjoint; two relays over 60 events publish each exactly once, in seq order per aggregate.
@@ -52,8 +54,21 @@ Branch: `feat/outbox-relay`, from `master` at `54ff251` (PR #1 merged). **Not co
 - The metrics count of published rows in the last 24h is an index range count. It is fine at the current scale; at very high volume, move to a rollup.
 - `CREATE INDEX` in the migration is not `CONCURRENTLY`. The table is small today; use concurrent builds if it is ever large at deploy time.
 
+Still open from the first feature (initial store pipeline):
+- **Payments:** the mock provider dedupes idempotency keys in memory, so a worker crash between charge and finalize could re-charge. A real PSP idempotency key (`order_<id>`) closes this.
+- **Notifications:** at-least-once. A crash after send and before commit resends once.
+- **Security:**
+  - The login rate limit and the origin check trust `x-forwarded-for` / `x-forwarded-host`, which needs a trusted proxy.
+  - Checkout has no rate limit.
+  - Single shared admin password, no MFA, no audit log.
+- **Ownership:** guest-session based, so clearing cookies loses access to orders. No accounts.
+- **Boundaries:** one Prisma client can reach every schema. Table ownership is enforced by convention plus lint, not DB roles.
+- **Build:** `next build` needs a reachable DB (catalog uses `'use cache'`).
+
 ## Next steps
-1. Run the tests against a throwaway Postgres (never the `.env` Neon DB):
-   `DATABASE_URL=postgresql://…/test pnpm db:deploy && DATABASE_URL=… pnpm test`. Fix anything that fails.
-2. Commit, push `feat/outbox-relay`, open a PR into `master`, get CI green (the first real run of both Redis suites), then merge.
-3. Then: a real payment provider (Stripe) with webhooks and a persisted idempotency key; retention for `processed_events`; DLQ replay from `/admin/events`; a checkout rate limit; CD.
+1. Set branch protection on `master` (see the state section above).
+2. Next feature candidates, in suggested order:
+   1. A real payment provider (e.g. Stripe) behind `PaymentProvider`, with webhooks and a persisted idempotency key. This closes the re-charge gap.
+   2. A checkout rate limit.
+   3. Retention for module `processed_events`, plus DLQ replay from `/admin/events`.
+   4. CD (`cd.yml`: migrate → web → `worker:consumers` + `worker:relay`). CLAUDE.md marks CD as deferred, so get the user's go-ahead first.
