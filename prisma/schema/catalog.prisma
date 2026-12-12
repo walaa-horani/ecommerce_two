@@ -1,0 +1,19 @@
+model Product {
+  id               String   @id @default(cuid())
+  slug             String   @unique
+  sku              String   @unique
+  name             String
+  flavor           String
+  tagline          String
+  description      String
+  priceMinor       Int
+  compareAtMinor   Int?
+  currency         String   @default("USD")
+  color            String // hex tint used for the jar illustration
+  rating           Int      @default(5)
+  reviewCount      Int      @default(0)
+  active           Boolean  @default(true)
+  createdAt        DateTime @default(now())
+
+  @@schema("catalog")
+}

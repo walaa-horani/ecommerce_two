@@ -1,0 +1,9 @@
+allowBuilds:
+  '@prisma/engines': true
+  esbuild: true
+  msgpackr-extract: false
+  prisma: true
+
+overrides:
+  # GHSA-7589-6fvf-x4pw (ReDoS, high): @prisma/config 7.10.1 pins effect 3.20.0. Same major, patched.
+  'effect@<3.22.1': 3.22.6

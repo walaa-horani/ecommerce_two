@@ -1,0 +1,46 @@
+// Owned by src/shared/events: transactional outbox + delivery tracking.
+model OutboxEvent {
+  id            String    @id
+  seq           BigInt    @unique @default(autoincrement())
+  type          String
+  version       Int
+  aggregateId   String
+  correlationId String
+  causationId   String?
+  occurredAt    DateTime
+  payload       Json
+  publishedAt   DateTime?
+  publishError  String?
+  deliveries    EventDelivery[]
+
+  @@index([publishedAt, seq])
+  @@index([correlationId])
+  @@index([aggregateId])
+  @@map("outbox")
+  @@schema("events")
+}
+
+enum DeliveryStatus {
+  QUEUED
+  PROCESSING
+  RETRYING
+  PROCESSED
+  DEAD
+
+  @@schema("events")
+}
+
+model EventDelivery {
+  eventId   String
+  event     OutboxEvent    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  consumer  String
+  status    DeliveryStatus @default(QUEUED)
+  attempts  Int            @default(0)
+  lastError String?
+  updatedAt DateTime       @updatedAt
+
+  @@id([eventId, consumer])
+  @@index([status])
+  @@map("deliveries")
+  @@schema("events")
+}

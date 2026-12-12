@@ -1,0 +1,89 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+# Cancel superseded runs of the same branch / PR.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: read the repo, nothing else.
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: snooze_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci -d snooze_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+
+    # Throwaway credentials for the service containers above. Not secrets.
+    # Real secrets live only in GitHub Secrets / Environments and are not needed for CI.
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/snooze_ci
+      DIRECT_URL: postgresql://ci:ci@localhost:5432/snooze_ci
+      REDIS_URL: redis://localhost:6379
+      REQUIRE_DB_TESTS: "1"
+      RUN_REDIS_TESTS: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (version from package.json packageManager)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js with pnpm cache
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Audit production dependencies (fail on high)
+        run: pnpm audit --prod --audit-level high
+
+      - name: Prisma generate
+        run: pnpm db:generate
+
+      - name: Apply migrations to the CI database
+        run: pnpm db:deploy
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint (includes module boundary rules)
+        run: pnpm lint
+
+      - name: Tests (Postgres + Redis)
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build

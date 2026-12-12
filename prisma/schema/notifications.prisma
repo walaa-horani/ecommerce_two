@@ -1,0 +1,37 @@
+model Contact {
+  orderId   String   @id
+  email     String
+  createdAt DateTime @default(now())
+
+  @@schema("notifications")
+}
+
+enum NotificationKind {
+  ORDER_CONFIRMED
+  ORDER_CANCELLED
+  ORDER_FAILED
+
+  @@schema("notifications")
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  orderId   String
+  kind      NotificationKind
+  channel   String
+  createdAt DateTime         @default(now())
+  sentAt    DateTime?
+
+  @@unique([orderId, kind])
+  @@schema("notifications")
+}
+
+model NotificationsProcessedEvent {
+  eventId     String
+  consumer    String
+  processedAt DateTime @default(now())
+
+  @@id([eventId, consumer])
+  @@map("processed_events")
+  @@schema("notifications")
+}
