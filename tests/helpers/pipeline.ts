@@ -37,9 +37,9 @@ export async function outboxEvents(type?: string): Promise<AnyEvent[]> {
 /** Deliver every unpublished event to its consumers until the outbox is empty. */
 export async function drain(maxRounds = 20): Promise<void> {
   for (let round = 0; round < maxRounds; round++) {
-    const rows = await db().outboxEvent.findMany({ where: { publishedAt: null }, orderBy: { seq: "asc" } });
+    const rows = await db().outboxEvent.findMany({ where: { status: "PENDING" }, orderBy: { seq: "asc" } });
     if (rows.length === 0) return;
-    await db().outboxEvent.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { publishedAt: new Date() } });
+    await db().outboxEvent.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { status: "PUBLISHED", publishedAt: new Date() } });
     const events = await outboxEvents();
     const fresh = events.filter((e) => rows.some((r) => r.id === e.id));
     for (const e of fresh) {

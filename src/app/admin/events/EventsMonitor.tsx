@@ -8,6 +8,7 @@ type Feed = { events: EventView[]; stats: { pending: number; dead: number; retry
 
 const statusCls: Record<string, string> = {
   pending: "bg-line text-body",
+  failed: "bg-brand-soft text-danger",
   published: "bg-sky-soft text-periwinkle",
   processing: "bg-sky-soft text-periwinkle",
   retrying: "bg-[#fdf1dc] text-warning",
@@ -106,7 +107,7 @@ export function EventsMonitor() {
               <tr key={e.id} className="align-top">
                 <td className="whitespace-nowrap px-3 py-2.5 font-mono">{time(e.occurredAt)}</td>
                 <td className="px-3 py-2.5"><span className="font-medium text-ink">{e.type}</span> <span className="text-muted">v{e.version}</span></td>
-                <td className="px-3 py-2.5"><span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusCls[e.status] ?? ""}`}>{e.status}</span></td>
+                <td className="px-3 py-2.5"><span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusCls[e.status] ?? ""}`}>{e.status}</span>{e.status === "pending" && e.publishAttempts > 0 && <span className="ml-1 text-muted">×{e.publishAttempts}</span>}</td>
                 <td className="px-3 py-2.5 font-mono text-[11px]" title={e.orderId}>{e.orderId.slice(0, 8)}…</td>
                 <td className="px-3 py-2.5">
                   <button type="button" onClick={() => { setTrace(e.correlationId); setInput(e.correlationId); }} className="font-mono text-[11px] text-periwinkle underline" title="Trace this chain">

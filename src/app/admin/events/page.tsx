@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { requireAdmin } from "@/shared/auth/session";
 import { logoutAction } from "../actions";
 import { EventsMonitor } from "./EventsMonitor";
+import { OutboxMetricsPanel } from "./OutboxMetricsPanel";
 
 async function Gate() {
   // Server-side gate (proxy.ts redirects first; this is defence in depth).
@@ -19,6 +20,7 @@ async function Gate() {
         </form>
       </div>
       <div className="mt-6">
+        <OutboxMetricsPanel />
         <EventsMonitor />
       </div>
     </>

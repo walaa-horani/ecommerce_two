@@ -13,7 +13,8 @@ import { db, disconnectDb } from "@/shared/db/prisma";
 import { createDeadLetterQueue, startConsumer } from "@/shared/events/bus";
 import { createEvent } from "@/shared/events/contracts";
 import { writeOutbox } from "@/shared/events/outbox";
-import { createConsumerQueues, runRelay, type ConsumerQueues } from "@/shared/events/relay";
+import { createBullPublisher, createConsumerQueues, type ConsumerQueues, type EventPublisher } from "@/shared/events/publisher";
+import { runRelay } from "@/shared/events/relay";
 import { consumerNames } from "@/shared/events/subscriptions";
 import { createRedis } from "@/shared/redis";
 import { hasDb, resetDb, seedProduct } from "./helpers/db";
@@ -38,6 +39,7 @@ describe.skipIf(!enabled)("relay + BullMQ pipeline", () => {
   let workers: Worker[] = [];
   const stop = new AbortController();
   let relay: Promise<void>;
+  let publisher: EventPublisher;
 
   beforeAll(async () => {
     await resetDb();
@@ -48,12 +50,14 @@ describe.skipIf(!enabled)("relay + BullMQ pipeline", () => {
     dlq = createDeadLetterQueue(connection);
     await Promise.all([...queues.values(), dlq].map((q) => q.obliterate({ force: true })));
     workers = consumerNames.map((c) => startConsumer(c, handlers[c], connection, dlq));
-    relay = runRelay(queues, stop.signal, 50);
+    publisher = createBullPublisher();
+    relay = runRelay(publisher, stop.signal, { idleMs: 50 });
   });
 
   afterAll(async () => {
     stop.abort();
     await relay;
+    await publisher.close();
     await Promise.all(workers.map((w) => w.close()));
     await Promise.all([...queues.values(), dlq].map((q) => q.close()));
     await connection.quit();
@@ -78,7 +82,7 @@ describe.skipIf(!enabled)("relay + BullMQ pipeline", () => {
     const chain = { correlationId };
     await waitFor(async () => {
       const [published, processed] = await Promise.all([
-        db().outboxEvent.count({ where: { ...chain, publishedAt: { not: null } } }),
+        db().outboxEvent.count({ where: { ...chain, status: "PUBLISHED" } }),
         db().eventDelivery.count({ where: { status: "PROCESSED", event: chain } }),
       ]);
       return published === 7 && processed === 8;

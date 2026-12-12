@@ -1,10 +1,14 @@
-import { Redis } from "ioredis";
+import { Redis, type RedisOptions } from "ioredis";
 import { redisEnv } from "@/shared/env";
 import { logger } from "@/shared/logger";
 
-/** BullMQ workers require maxRetriesPerRequest: null. Commands wait for reconnects. */
-export function createRedis(): Redis {
-  const client = new Redis(redisEnv().REDIS_URL, { maxRetriesPerRequest: null });
+/**
+ * Default (BullMQ workers): maxRetriesPerRequest null, commands wait for reconnects.
+ * Producers that must fail fast while Redis is down pass
+ * `{ enableOfflineQueue: false, maxRetriesPerRequest: 1 }` (see the outbox relay).
+ */
+export function createRedis(options: RedisOptions = {}, url: string = redisEnv().REDIS_URL): Redis {
+  const client = new Redis(url, { maxRetriesPerRequest: null, ...options });
   let lastLog = 0;
   client.on("error", (error: Error) => {
     // ioredis reconnects on its own; log at most every 10s, never the URL.

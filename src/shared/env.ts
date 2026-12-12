@@ -29,12 +29,20 @@ const paymentSchema = z.object({
   MOCK_PAYMENT_DELAY_MS: z.coerce.number().int().min(0).max(30_000).default(0),
 });
 
+// Outbox relay worker. All have safe defaults.
+const relaySchema = z.object({
+  OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(100).default(10),
+  OUTBOX_BATCH_SIZE: z.coerce.number().int().min(1).max(500).default(25),
+  OUTBOX_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(7),
+});
+
 let cache: Partial<{
   db: z.infer<typeof dbSchema>;
   redis: z.infer<typeof redisSchema>;
   session: z.infer<typeof sessionSchema>;
   admin: z.infer<typeof adminSchema>;
   payment: z.infer<typeof paymentSchema>;
+  relay: z.infer<typeof relaySchema>;
 }> = {};
 
 export const dbEnv = () => (cache.db ??= parse(dbSchema, "database"));
@@ -42,6 +50,7 @@ export const redisEnv = () => (cache.redis ??= parse(redisSchema, "redis"));
 export const sessionEnv = () => (cache.session ??= parse(sessionSchema, "sessions"));
 export const adminEnv = () => (cache.admin ??= parse(adminSchema, "admin login"));
 export const paymentEnv = () => (cache.payment ??= parse(paymentSchema, "payments"));
+export const relayEnv = () => (cache.relay ??= parse(relaySchema, "outbox relay"));
 export const isProduction = () => process.env.NODE_ENV === "production";
 
 /** Test helper: forget parsed values after tests mutate process.env. */

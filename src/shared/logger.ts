@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * current async context. Keys that look sensitive are redacted, and strings
  * that look like emails are masked, so PII and secrets never reach logs.
  */
-export type LogContext = { correlationId?: string; eventId?: string; consumer?: string };
+export type LogContext = { correlationId?: string; eventId?: string; consumer?: string; relayId?: string };
 
 const als = new AsyncLocalStorage<LogContext>();
 

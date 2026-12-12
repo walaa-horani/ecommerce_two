@@ -1,58 +1,59 @@
-# Handoff: initial store + event-driven checkout
+# Handoff: transactional outbox relay hardening
 
-Branch: `feat/initial-store-pipeline` (latest `b347607`), pushed to `origin` (github.com/walaa-horani/ecommerce_two). Read `CLAUDE.md` first.
+Branch: `feat/outbox-relay`, from `master` at `54ff251` (PR #1 merged). **Not committed yet.** Read `CLAUDE.md` first.
 
-**Repo state at end of session (2026-12-12), resolve before the next feature:**
-- `master` exists only locally (`a1b11e8`, the scaffold commit). GitHub has no `master`, and the GitHub default branch is currently `feat/initial-store-pipeline`.
-- `.env.example` restored and committed (`b347607`).
-- No PR yet, so CI has never run (the Redis e2e test is untested). Branch protection is not set.
+## State at end of session (2026-12-12)
+- `pnpm typecheck` and `pnpm lint` (including boundaries) pass.
+- **No test has run yet.** Local Postgres was not available. `.env` points at Neon and Upstash, and the tests TRUNCATE tables, so they must never run against it. Starting a portable Postgres 17 in the scratchpad was blocked by permissions. Redis tests are CI-only: there is no local Redis without Docker or Memurai.
+- The migration `20261212000000_outbox_relay_status` has not been applied anywhere. Its SQL equals `prisma migrate diff` (old schema → new schema) plus a backfill.
 
 ## Done
-- **Storefront** (`src/app/(store)`), styled with tokens from `public/prototype.png` (`src/app/globals.css` `@theme`). Pages: home `/`, `/catalogue` (search, sort, pagination), `/products/[slug]`, `/cart`, `/orders`, `/orders/[token]` (live status timeline). Product photos are SVG jar placeholders (`_components/ProductJar.tsx`).
-- **Non-blocking checkout** `POST /api/checkout`: Zod body, same-origin check, server pricing via `catalog.priceItems`, then `orders.placeOrder` writes order + lines + `OrderPlaced` outbox row in ONE `$transaction` and returns 202. Idempotency: unique `(sessionId, idempotencyKey)` + request hash (409 on mismatch). The client keeps the key per cart in sessionStorage.
-- **Modules** `src/modules/{catalog,inventory,orders,payments,notifications}`. Each has `index.ts` (public API), `service/`, `repository/` (only Prisma user), and `handlers/`. Each owns one Postgres schema (`prisma/schema/*.prisma`, multiSchema).
-- **Event bus** `src/shared/events`: versioned Zod contracts (`contracts.ts`), outbox (`outbox.ts`), relay with `FOR UPDATE SKIP LOCKED` to one BullMQ queue per consumer (`relay.ts`), consumers with 5 attempts and exponential backoff, then `dead-letter` queue plus `events.deliveries` = DEAD (`bus.ts`), admin read model (`monitor.ts`).
-- **Worker process** `src/workers/index.ts` (`pnpm worker`): relay + 4 consumers. Never imported by Next.
-- **Saga** (orders coordinates, all v1): OrderPlaced → StockReserved | StockReservationFailed → PaymentRequested → PaymentCaptured | PaymentFailed → OrderPaid → StockCommitted → OrderConfirmed. On payment failure, OrderCancelled → inventory releases stock (StockReleased). OrderFailed, OrderConfirmed and OrderCancelled go to notifications. State machine: `orders/service/stateMachine.ts`.
-- **Admin**: `/admin/login` (scrypt hash in env, Redis rate limit 5/15min/IP) and `/admin/events` (live feed, trace by correlationId, retries/errors, never payloads). Gated by `src/proxy.ts` (307), the page's `requireAdmin` (404), and the API's 401.
-- **CI** `.github/workflows/ci.yml` on PRs and pushes to `master`: frozen install, `pnpm audit --prod --audit-level high`, prisma generate + migrate deploy, typecheck, lint (boundaries), tests on Postgres 17 + Redis 7 services, build. Actions pinned by SHA; `contents: read`; cancels superseded runs.
-- **Tests** (`tests/`): concurrency (last unit → one winner; 10 buyers for 3 units → 3), idempotency (checkout replay, duplicate events → one reservation / charge / notification, compensation, correlation chain), ESLint boundary, access control, and a Redis end-to-end relay → BullMQ → DLQ test (CI only).
-- **Verified locally:** typecheck, lint and build green. 29 tests pass against a throwaway Postgres 17. Curl smoke test against `next start` covered 202/200 idempotent replay, 403 cross-origin, 400 bad body, 401 admin API, and owner-only tracking.
+- **Premise check:** the brief said checkout publishes straight to the broker. It does not. Every state change already wrote its events with `writeOutbox(tx, …)` inside the same `$transaction` (orders, inventory, payments; notifications publishes nothing). Checkout never touches Redis. That is unchanged and is now covered by an atomicity test.
+- **Schema** (`prisma/schema/events.prisma`, expand-only migration). New `OutboxStatus` enum (PENDING | PUBLISHED | FAILED). New columns: `status`, `attempts`, `lastError`, `lastAttemptAt`, `nextAttemptAt`, `claimedBy`, `claimedUntil`, `createdAt`. There are 3 partial indexes (preview feature `partialIndexes`, Prisma 7.10): pending `(seq)`, failed `(seq)`, and open `(aggregateId, seq)`. The backfill sets PUBLISHED where `publishedAt` is set, and `createdAt` = `occurredAt`.
+- **Publisher** (`src/shared/events/publisher.ts`). `EventPublisher` interface. The BullMQ implementation has its own fail-fast connection (`enableOfflineQueue: false`, `maxRetriesPerRequest: 1`), so a Redis outage throws instead of hanging. Queues are created only once the connection is ready. **jobId = event id** (unique per consumer queue). Completed jobs are kept 24h as the broker dedupe window.
+- **Relay** (`src/shared/events/relay.ts`). The cycle is claim → publish → mark:
+  - **Claim:** a short raw-SQL CTE with `FOR UPDATE SKIP LOCKED` sets a lease (`claimedBy`/`claimedUntil`, 60s). Only the oldest open (PENDING or FAILED) row of each aggregate can be claimed, which keeps per-order order across relays.
+  - **Publish:** runs outside any transaction.
+  - **Mark:** PUBLISHED only after the broker acknowledges, guarded by the lease, and delivery rows are opened in the same transaction.
+  - **On error:** `attempts` + 1, `lastError` (scrubbed), and backoff 1s·2^n (capped at 5 min, ±20% jitter). The row becomes FAILED at `OUTBOX_MAX_ATTEMPTS`.
+  - **Broker gate:** while Redis is down, nothing is claimed and no attempts are counted. If Redis drops mid-batch, the leases are released.
+  - **Shutdown:** the relay finishes the current batch, then releases its leases. A crashed relay's lease expires and its rows are reclaimed.
+  - **Logs:** every row-level line carries `correlationId` and `eventId`, and every line carries `relayId`.
+- **Retention** (`src/shared/events/retention.ts`). Runs hourly in the relay role. It deletes PUBLISHED rows older than `OUTBOX_RETENTION_DAYS` (default 7) whose deliveries are all PROCESSED, in batches of 1,000, under a `pg_try_advisory_xact_lock`. FAILED rows and rows with DEAD or in-flight deliveries are kept.
+- **Requeue:** `pnpm outbox:requeue <eventId>` or `--all-failed` (`src/shared/events/requeue.ts`) moves FAILED rows back to PENDING with attempts reset to 0.
+- **Worker roles** (`src/workers/index.ts`). `pnpm worker` runs both roles, `pnpm worker:relay` runs relay + retention, and `pnpm worker:consumers` runs the consumers.
+- **Metrics.** `GET /api/admin/events/metrics` (admin cookie, otherwise 401; `no-store`) returns pending, failed, published in the last 24h, oldest pending age (lag), published in the last minute plus the 5-minute average, and the latest 10 FAILED rows (lastError scrubbed, no payload). Metrics are cached in-process for 3s, single-flight. `OutboxMetricsPanel.tsx` polls every 5s, only while the tab is visible. The event table shows the `failed` status.
+- **DLQ job id** is now `dlq__<consumer>__<eventId>` (job ids would otherwise collide across consumers).
+- **Env:** `relayEnv()` reads `OUTBOX_MAX_ATTEMPTS` (10), `OUTBOX_BATCH_SIZE` (25) and `OUTBOX_RETENTION_DAYS` (7). `.env.example` is updated.
 
-## In progress / known gaps (honest)
-- **Not run locally:** the Redis e2e test (`tests/pipeline.redis.test.ts`) and the worker against a live Redis. The first CI run is their first real run.
-- **UI:** not compared pixel by pixel with the prototype. The prototype has no order-tracking page, so it was designed from the prototype's tokens. Discount code, newsletter and blog are inert placeholders.
-- **PII:** `contactEmail` sits in the `OrderPlaced` payload in `events.outbox` with no retention or cleanup. Payloads are never selected for admin, and logs redact emails.
-- **Payments:** the mock provider dedupes idempotency keys in memory. A worker crash between charge and finalize, plus a restart, could re-charge in the mock. A real PSP idempotency key (`order_<id>`) closes this.
-- **Notifications:** at-least-once. A crash after send and before commit resends once. The row lock is held during send.
-- **Security:** the login rate limit and the origin check trust `x-forwarded-for` / `x-forwarded-host` (needs a trusted proxy). No rate limit on checkout. Single shared admin password, no MFA, no audit log.
-- **Ownership:** guest-session based, so clearing cookies loses access to orders. No accounts yet.
-- **Growth:** `outbox`, `deliveries` and `processed_events` grow unbounded. No DLQ replay tool.
-- **Boundaries:** one Prisma client can reach every schema. Table ownership is enforced by convention plus import rules, not DB roles.
-- **Build:** `next build` needs a reachable DB (catalog uses `'use cache'` prerender). `prisma/seed.ts` writes catalog and inventory tables directly (tooling).
-- **Repo:** no CD. `master` not on GitHub yet. Branch protection not set.
+## Tests written (not yet run)
+- `tests/outbox.test.ts` (Postgres):
+  - **Atomicity:** a temporary trigger rejects the OrderPlaced insert, leaving no order, lines or outbox row; a normal commit writes both.
+  - **Concurrency:** concurrent claims are disjoint; two relays over 60 events publish each exactly once, in seq order per aggregate.
+  - **Resilience:** with Redis down (dead URL), checkout succeeds, the row stays PENDING and attempts stay 0; a broker drop mid-batch releases claims; errors back off and become FAILED, a FAILED row blocks its aggregate, and requeue unblocks it.
+- `tests/outbox.redis.test.ts` (CI):
+  - **Outage recovery:** a row is published after Redis returns, and each consumer queue holds a job with id = event id.
+  - **Crash safety:** a relay publishes and dies before marking; once its lease expires another relay publishes again; there is one job per queue and the consumer reserves stock once.
+- `tests/access.test.ts`: the metrics route returns 401 for anonymous, forged and guest callers; an admin gets 200 with no email or payload.
+- `tests/pipeline.redis.test.ts` and `tests/helpers/pipeline.ts` are moved to the new API and `status`.
+- `ci.yml` is unchanged: it already runs `pnpm test` with Postgres 17 + Redis 7 and `RUN_REDIS_TESTS=1`.
 
 ## Decisions
-- New `catalog` module (CLAUDE.md updated). The checkout route composes `catalog.priceItems` → `orders.placeOrder` through public APIs only.
-- Inbox per module (`processed_events`, PK `(eventId, consumer)`). The claim runs in the same tx as the effect and the outbox write.
-- Stock uses `updateMany WHERE available >= qty` plus CHECK constraints in the migration. Payment uses a guarded PENDING→PROCESSING, the provider call, then claim + final status + event.
-- Invalid transitions throw `PermanentEventError`: dead-lettered immediately, not retried.
-- Env is validated per scope (`src/shared/env.ts`): checkout needs only `SESSION_SECRET`; `ADMIN_PASSWORD_HASH` (a scrypt hash, never the plain password) is read only by admin login.
-- `effect` overridden to 3.22.6 in `pnpm-workspace.yaml` (high CVE via `@prisma/config`). Node pinned to 24 via `devEngines.runtime`.
-- Do not break: the outbox stays in the same tx; consumers stay idempotent; no cross-module imports (lint enforces); new event versions get a new catalog entry.
+- **Lease-based claim** (two short transactions) instead of holding row locks during Redis I/O.
+- **Strict per-aggregate order:** a FAILED head blocks later events of the same order. This shows up as lag plus a failed row; fix the cause, then run `outbox:requeue`.
+- A broker outage does not burn attempts, so a long outage cannot mass-fail rows. Only errors seen while the broker is up count.
+- Timestamps are `timestamp without time zone` holding UTC. Raw SQL uses `now() AT TIME ZONE 'UTC'`, and `writeOutbox` sets `createdAt` and `nextAttemptAt` from the app, because DB defaults depend on the session time zone.
+- **No `cd.yml`.** The user chose this: CD is still deferred per CLAUDE.md. The future deploy order is `prisma migrate deploy`, then web, then `worker:consumers` and `worker:relay` (scale independently).
+- `publishError` is deprecated but kept (expand-only). Drop it in a later contract migration once no old relay is running.
 
-## Env and commands
-- Env (see `.env.example`): `DATABASE_URL`, `DIRECT_URL`, `REDIS_URL`, `SESSION_SECRET` (≥32 chars), `ADMIN_PASSWORD_HASH` (`pnpm admin:hash "<pw>"`), `MOCK_PAYMENT_MODE` (success|fail|random), `MOCK_PAYMENT_FAILURE_RATE`, `MOCK_PAYMENT_DELAY_MS`.
-- Setup: `pnpm install`, `cp .env.example .env`, `pnpm db:deploy` (or `pnpm db:migrate`), `pnpm db:seed`.
-- Run: `pnpm dev` and, in a second terminal, `pnpm worker`. Redis on Windows without Docker: Memurai, WSL, or a hosted `rediss://` URL.
-- Check: `pnpm typecheck`, `pnpm lint`, `pnpm test` (DB tests skip without `DATABASE_URL`; Redis e2e needs `RUN_REDIS_TESTS=1`).
+## Known gaps
+- Module `processed_events` inboxes still grow without bound (retention covers only the outbox; deliveries cascade).
+- The DLQ (BullMQ) has no replay UI. Outbox FAILED rows have only the CLI requeue.
+- The metrics count of published rows in the last 24h is an index range count. It is fine at the current scale; at very high volume, move to a rollup.
+- `CREATE INDEX` in the migration is not `CONCURRENTLY`. The table is small today; use concurrent builds if it is ever large at deploy time.
 
 ## Next steps
-1. Finish the repo setup:
-   - Push the feature branch if `b347607` is not on `origin` yet.
-   - `git push origin master`, then `gh repo edit --default-branch master`.
-   - `gh pr create --base master --head feat/initial-store-pipeline`.
-   - Get CI green, merge, then enable branch protection on `master` (PR required, `ci` check required, up to date, no force push, include admins).
-   - Start the next feature on a new branch from the updated `master`.
-2. Real payment provider adapter (e.g. Stripe) behind `PaymentProvider`, with webhooks and a persisted idempotency key.
-3. Operability: outbox / inbox / PII retention jobs, DLQ replay from `/admin/events`, and checkout rate limiting. Then CD (`cd.yml`: migrate → web → workers).
+1. Run the tests against a throwaway Postgres (never the `.env` Neon DB):
+   `DATABASE_URL=postgresql://…/test pnpm db:deploy && DATABASE_URL=… pnpm test`. Fix anything that fails.
+2. Commit, push `feat/outbox-relay`, open a PR into `master`, get CI green (the first real run of both Redis suites), then merge.
+3. Then: a real payment provider (Stripe) with webhooks and a persisted idempotency key; retention for `processed_events`; DLQ replay from `/admin/events`; a checkout rate limit; CD.
